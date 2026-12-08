@@ -6,9 +6,9 @@
     { "name": "make-npx-card", "npm": "make-npx-card", "registries": ["npm"], "lang": "JavaScript",
       "note": "mint your own npx <you> card", "install": "npx make-npx-card",
       "href": "https://www.npmjs.com/package/make-npx-card" },
-    { "name": "shellmon", "npm": "shellmon", "registries": ["npm"], "lang": "JavaScript",
-      "note": "a terminal pet that eats your commits", "install": "npx shellmon",
-      "href": "https://www.npmjs.com/package/shellmon" },
+    { "name": "claude-cooked", "npm": "claude-cooked", "registries": ["npm"], "lang": "JavaScript",
+      "note": "get roasted for how you use claude code", "install": "npx claude-cooked",
+      "href": "https://www.npmjs.com/package/claude-cooked" },
     { "name": "kbrgb", "pypi": "kbrgb", "registries": ["pypi", "aur"], "lang": "Python",
       "note": "rgb for acer predator/nitro keyboards", "install": "yay -S kbrgb",
       "href": "https://pypi.org/project/kbrgb/" }

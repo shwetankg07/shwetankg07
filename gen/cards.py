@@ -29,9 +29,10 @@ USER = "shwetankg07"
 
 MONO = 'ui-monospace,SFMono-Regular,"JetBrains Mono",Menlo,Consolas,monospace'
 DARK = {
-    "dark": True, "text": "#e6edf3", "muted": "#8b949e", "faint": "#30363d", "bg1": "#0d1117", "bg2": "#121a2d",
-    "code_bg": "#161b22", "code": "#79c0ff", "key": "#79c0ff", "prompt": "#3fb950", "add": "#3fb950",
-    "rem": "#f85149", "merge": "#a371f7", "hl": "#d2a8ff", "comment": "#6e7681",
+    # github's own primer tokens (@primer/primitives, dark): fg.default, fg.muted, border.default, ...
+    "dark": True, "text": "#f0f6fc", "muted": "#9198a1", "faint": "#3d444d", "bg1": "#0d1117", "bg2": "#151b23",
+    "code_bg": "#151b23", "code": "#4493f8", "key": "#4493f8", "prompt": "#3fb950", "add": "#3fb950",
+    "rem": "#f85149", "merge": "#ab7df8", "hl": "#ab7df8", "comment": "#9198a1",
     "title": MONO, "body": MONO, "italic": "normal",
 }
 LIGHT = {
@@ -41,6 +42,9 @@ LIGHT = {
     "title": 'Georgia,"Times New Roman",serif', "body": '"Courier New",Courier,monospace', "italic": "italic",
 }
 ROMAN = ["I", "II", "III", "IV", "V", "VI"]
+# github's language colours (linguist), for the dots and each card's glow
+LINGUIST = {"JavaScript": "#f1e05a", "TypeScript": "#3178c6", "Python": "#3572A5", "C++": "#f34b7d",
+            "Shell": "#89e051", "QML": "#44a51c"}
 
 
 def get(url, raw=False):
@@ -62,7 +66,7 @@ def hexmix(a, b, t):
 
 def accent(lang, th):
     if th["dark"]:
-        return solar.RAMP.get(lang, solar.RAMP_OTHER)[2]
+        return LINGUIST.get(lang, th["muted"])
     return hexmix(solar.WASH.get(lang, "#99938a"), th["text"], .45)
 
 
@@ -95,18 +99,22 @@ def svg(w, h, body, label, css=""):
             f'.l,.c{{opacity:1!important}}}}</style>{body}</svg>')
 
 
-def frame(w, h, th, seed=None, border=None):
+def frame(w, h, th, seed=None, border=None, glow=None):
     """card background: a quiet dark panel with a hairline edge, or plain
     parchment with a single ink rule"""
     if not th["dark"]:
         return (f'<rect x=".5" y=".5" width="{w - 1}" height="{h - 1}" fill="{th["bg1"]}" stroke="{th["text"]}" '
                 f'stroke-opacity=".55"/>')
-    edge = (f'<defs><linearGradient id="edge" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="{border[0]}"/>'
-            f'<stop offset="1" stop-color="{border[1]}"/></linearGradient></defs>') if border else ""
-    return (f'{edge}<rect x=".5" y=".5" width="{w - 1}" height="{h - 1}" rx="12" fill="#0f141b"/>'
-            f'<line x1="24" x2="{w - 24}" y1="1" y2="1" stroke="#ffffff" stroke-opacity=".06"/>'
-            f'<rect x=".5" y=".5" width="{w - 1}" height="{h - 1}" rx="12" fill="none" '
-            f'stroke="{"url(#edge)" if border else "#21262d"}"/>')
+    halo = (f'<radialGradient id="glw" cx="1" cy="0" r="1"><stop offset="0" stop-color="{glow}" stop-opacity=".13"/>'
+            f'<stop offset=".6" stop-color="{glow}" stop-opacity="0"/></radialGradient>') if glow else ""
+    return (f'<defs><linearGradient id="bgf" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#151b23"/>'
+            f'<stop offset="1" stop-color="#0d1117"/></linearGradient><linearGradient id="sheen" x1="0" x2="1">'
+            f'<stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset=".5" stop-color="#fff" stop-opacity=".14"/>'
+            f'<stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>{halo}</defs>'
+            f'<rect x=".5" y=".5" width="{w - 1}" height="{h - 1}" rx="12" fill="url(#bgf)"/>'
+            + (f'<rect x=".5" y=".5" width="{w - 1}" height="{h - 1}" rx="12" fill="url(#glw)"/>' if glow else "")
+            + f'<line x1="20" x2="{w - 20}" y1="1" y2="1" stroke="url(#sheen)"/>'
+            f'<rect x=".5" y=".5" width="{w - 1}" height="{h - 1}" rx="12" fill="none" stroke="#3d444d" stroke-opacity=".8"/>')
 
 
 # --- the terminal ------------------------------------------------------------
@@ -183,11 +191,11 @@ def terminal(th, version):
 
     bar = (txt(x0, 30, "shwetank@predator: ~", 12, th["muted"], th)
            + txt(w - x0, 30, "kitty", 12, th["muted"], th, anchor="end")
-           + f'<line x1="14" x2="{w - 14}" y1="44" y2="44" stroke="{th["faint"]}" stroke-width="1"/>')
+           + f'<line x1="14" x2="{w - 14}" y1="44" y2="44" stroke="{th["faint"]}"{' stroke-opacity=".7"' if th["dark"] else ""} stroke-width="1"/>')
     css = (".l,.c{opacity:0;animation:on .01s linear forwards}.l{animation-duration:.2s}"
            "@keyframes on{to{opacity:1}}.blink{animation:blink 1.1s steps(1) infinite}@keyframes blink{50%{opacity:0}}")
     label = "a terminal running pacman -Qi shwetank, then npx shwetank, curl shwetank.is-a.dev, yay -S shwetank"
-    return svg(w, h, frame(w, h, th, border=("#33ccff", "#00ff99")) + bar + "".join(out), label, css)
+    return svg(w, h, frame(w, h, th, glow="#4493f8") + bar + "".join(out), label, css)
 
 
 # --- packages ----------------------------------------------------------------
@@ -195,7 +203,7 @@ def terminal(th, version):
 PILLS = {"npm": ("#cb3837", "#ffffff"), "pypi": ("#3775a9", "#ffd43b"), "aur": ("#1793d1", "#ffffff")}
 
 
-def spark(series, x0, x1, y0, y1, colour, uid):
+def spark(series, x0, x1, y0, y1, colour, uid, area=False):
     """a thin line, 7-day averaged, ending in a dot"""
     if not series:
         return f'<line x1="{x0}" x2="{x1}" y1="{y1}" y2="{y1}" stroke="{colour}" stroke-dasharray="2 4" opacity=".35"/>'
@@ -204,23 +212,41 @@ def spark(series, x0, x1, y0, y1, colour, uid):
     pts = [(x0 + (x1 - x0) * i / max(len(avg) - 1, 1), y1 - (y1 - y0) * v / top) for i, v in enumerate(avg)]
     line = "M" + " L".join(f"{x:.1f},{y:.1f}" for x, y in pts)
     ex, ey = pts[-1]
-    return (f'<path class="draw" d="{line}" pathLength="1" fill="none" stroke="{colour}" stroke-width="1.4" '
+    fill = (f'<defs><linearGradient id="ar" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{colour}" '
+            f'stop-opacity=".22"/><stop offset="1" stop-color="{colour}" stop-opacity="0"/></linearGradient></defs>'
+            f'<path class="fade" d="{line} L{x1},{y1} L{x0},{y1} Z" fill="url(#ar)"/>') if area else ""
+    return fill + (f'<path class="draw" d="{line}" pathLength="1" fill="none" stroke="{colour}" stroke-width="1.4" '
             f'stroke-linejoin="round" stroke-linecap="round" opacity=".9"/>'
             f'<circle class="fade" cx="{ex:.1f}" cy="{ey:.1f}" r="2.6" fill="{colour}"/>')
 
 
 def package(p, st, th, uid):
     w, h = 420, 150
-    col = accent(p["lang"], th)
-    out = [frame(w, h, th)]
+    col = th["text"] if th["dark"] else accent(p["lang"], th)
+    out = [frame(w, h, th, glow="#3fb950")]
     out.append(title_txt(22, 42, p["name"], 21, th["text"], th))
     out.append(txt(22, 63, p["note"], 12, th["muted"], th))
     out.append(txt(398, 42, st.get("total") or "—", 24, col, th, 600, anchor="end"))
     out.append(txt(398, 62, "downloads", 11, th["muted"], th, anchor="end"))
-    out.append(spark(st.get("series"), 22, 398, 82, 112, col, uid))
-    out.append(txt(22, 134, "$ " + p["install"], 12, th["code"], th, extra=' xml:space="preserve"'))
+    foot = h - 16
+    if th["dark"]:  # contribution-graph green, primer labels for the registries
+        out.append(spark(st.get("series"), 22, 398, 82, 112, "#3fb950", uid, area=True))
+        out.append(txt(22, foot, "$", 12, th["muted"], th) + txt(36, foot, p["install"], 12, th["code"], th))
+        x = 398
+        for tag in reversed(p["registries"]):
+            tw = len(tag) * 6.6 + 14
+            x -= tw
+            out.append(f'<rect x="{x:.1f}" y="{foot - 13}" width="{tw:.1f}" height="18" rx="9" fill="none" '
+                       f'stroke="#3d444d"/>' + txt(x + tw / 2, foot - .5, tag, 11, th["muted"], th, anchor="middle"))
+            x -= 6
+        if st.get("version"):
+            out.append(txt(x - 4, foot, "v" + st["version"], 11, th["muted"], th, anchor="end"))
+    else:
+        out.append(spark(st.get("series"), 22, 398, 82, 112, col, uid))
+        out.append(txt(22, foot, "$ " + p["install"], 12, th["code"], th, extra=' xml:space="preserve"'))
     meta = " · ".join(p["registries"] + (["v" + st["version"]] if st.get("version") else []))
-    out.append(txt(398, 134, meta, 11, th["muted"], th, anchor="end"))
+    if not th["dark"]:
+        out.append(txt(398, foot, meta, 11, th["muted"], th, anchor="end"))
     css = (".draw{stroke-dasharray:1;stroke-dashoffset:1;animation:draw 2s .3s ease-out forwards}"
            "@keyframes draw{to{stroke-dashoffset:0}}.fade{opacity:0;animation:fade .6s 2.1s forwards}"
            "@keyframes fade{to{opacity:1}}@media (prefers-reduced-motion:reduce){.draw{stroke-dashoffset:0}.fade{opacity:1}}")
@@ -241,7 +267,8 @@ def package_stats(p):
         st["version"] = v and v.get("version")
     if p.get("pypi"):
         d = get(f"https://img.shields.io/pepy/dt/{p['pypi']}.json")
-        st["total"] = d and d.get("value")
+        v = d and d.get("value")
+        st["total"] = v if v and any(c.isdigit() for c in v) else None  # shields says "rate limited" with a 200
         d = get(f"https://pypistats.org/api/packages/{p['pypi']}/overall?mirrors=false")
         if d and d.get("data"):
             rows = sorted((r["date"], r["downloads"]) for r in d["data"] if r["category"] == "without_mirrors")
@@ -263,6 +290,8 @@ def merge_glyph(cx, cy, colour):
 def pr_card(ref, info, th):
     w, h = 420, 118
     repo, num = ref.split("#")
+    if th["dark"]:
+        return pr_card_dark(ref, repo, num, info, th, w, h)
     out = [frame(w, h, th), merge_glyph(29, 33, th["merge"])]
     short = repo if len(repo) <= 32 else repo[:31] + "…"
     out.append(txt(44, 37, short, 12, th["muted"], th) + txt(44 + len(short) * 7.2 + 6, 37, "#" + num, 12, th["merge"], th, 600))
@@ -276,6 +305,34 @@ def pr_card(ref, info, th):
     if info and info.get("merged_at"):
         when = datetime.fromisoformat(info["merged_at"].replace("Z", "+00:00")).strftime("merged %b %-d, %Y").lower()
         out.append(txt(22, 104, when, 11, th["muted"], th))
+    return svg(w, h, "".join(out), f"merged pull request {ref}: {title}")
+
+
+def pr_card_dark(ref, repo, num, info, th, w, h):
+    """github's own furniture: the purple Merged badge, the green/red diff and its five squares"""
+    out = [frame(w, h, th, glow="#ab7df8"),
+           '<rect x="22" y="20" width="78" height="24" rx="12" fill="#8957e5"/>',
+           merge_glyph(39, 32, "#ffffff"), txt(50, 36.5, "Merged", 12, "#ffffff", th, 600)]
+    short = repo if len(repo) <= 30 else repo[:29] + "…"
+    out.append(txt(112, 37, short, 12, th["muted"], th) + txt(112 + len(short) * 7.2 + 4, 37, "#" + num, 12, th["text"], th, 600))
+    title = (info or {}).get("title") or ref
+    for k, line in enumerate(wrap(title, 42)[:2]):
+        out.append(title_txt(22, 68 + k * 19, line, 14, th["text"], th))
+    if info and info.get("merged_at"):
+        when = datetime.fromisoformat(info["merged_at"].replace("Z", "+00:00")).strftime("merged %b %-d, %Y").lower()
+        out.append(txt(22, 104, when, 11, th["muted"], th))
+    if info and info.get("additions") is not None:
+        a, d = info["additions"], info["deletions"]
+        green = round(5 * a / max(a + d, 1)) if a + d else 0
+        red = min(5 - green, round(5 * d / max(a + d, 1))) if a + d else 0
+        if d and not red:
+            green, red = green - 1, 1
+        for k in range(5):
+            c = "#238636" if k < green else "#da3633" if k < green + red else "#3d444d"
+            out.append(f'<rect x="{350 + k * 10}" y="95" width="8" height="8" rx="2" fill="{c}"/>')
+        dtxt = f"−{d}"
+        out.append(txt(342, 104, dtxt, 12, th["rem"], th, 600, anchor="end")
+                   + txt(342 - len(dtxt) * 7.2 - 6, 104, f"+{a}", 12, th["add"], th, 600, anchor="end"))
     return svg(w, h, "".join(out), f"merged pull request {ref}: {title}")
 
 
@@ -311,7 +368,7 @@ def icon(p, kind, th, cx, cy, r):
         out.append(ring(1))
     if th["dark"]:
         glow = solar.RAMP.get(p["lang"], solar.RAMP_OTHER)[2] if kind != "moon" else "#9aa4b2"
-        out.append(f'<defs><radialGradient id="gl"><stop offset=".45" stop-color="{glow}" stop-opacity=".2"/>'
+        out.append(f'<defs><radialGradient id="gl"><stop offset=".45" stop-color="{glow}" stop-opacity=".12"/>'
                    f'<stop offset="1" stop-color="{glow}" stop-opacity="0"/></radialGradient>'
                    f'<radialGradient id="limb"><stop offset=".55" stop-opacity="0"/><stop offset=".9" stop-opacity=".4"/>'
                    f'<stop offset="1" stop-opacity=".75"/></radialGradient>'
@@ -351,27 +408,32 @@ def project(pr, meta, th):
     p = {"name": pr["repo"], "lang": None if kind == "moon" else lang,
          "pr": 6 + 3.6 * math.log10(meta.get("size", 0) + 10),
          "ring": meta.get("ring"), "moons": meta.get("moons", 0)}
-    out = [frame(w, h, th), icon(p, kind, th, 54, 58, 16 if kind == "moon" else 23)]
-    out.append(title_txt(98, 40, pr["repo"], 17, th["text"], th))
+    x0 = 98
+    out = [frame(w, h, th, glow=col if lang else None), icon(p, kind, th, 54, 58, 16 if kind == "moon" else 23)]
+    out.append(title_txt(x0, 40, pr["repo"], 17, th["text"], th))
     if pr.get("private"):
-        tx = 98 + len(pr["repo"]) * (10.2 if th["dark"] else 9) + 10
+        tx = x0 + len(pr["repo"]) * (10.2 if th["dark"] else 9) + 10
         out.append(f'<rect x="{tx:.0f}" y="27" width="54" height="17" rx="8.5" fill="none" stroke="{th["muted"]}"/>'
                    + txt(tx + 27, 39.5, "private", 10.5, th["muted"], th, anchor="middle"))
     for k, line in enumerate(wrap(pr["note"], 41)[:2]):
-        out.append(txt(98, 63 + k * 17, line, 12.5, th["muted"], th))
+        out.append(txt(x0, 63 + k * 17, line, 12.5, th["muted"], th))
     bits = [(f"● {lang}" if lang else None, col)]
     if meta.get("stargazers_count"):
         bits.append((f"  {meta['stargazers_count']}", th["text"]))  # the star itself is drawn below
     if meta.get("pushed_at"):
         bits.append((ago(meta["pushed_at"]), th["muted"]))
-    x = 98
+    x = x0
     for s, c in bits:
         if s:
             if s.startswith("  "):  # draw the star, some mono fonts lack the glyph
                 pts = " ".join(f"{x + 5 + (5 if k % 2 == 0 else 2.1) * math.sin(math.pi * k / 5):.1f},"
                                f"{104 - (5 if k % 2 == 0 else 2.1) * math.cos(math.pi * k / 5):.1f}" for k in range(10))
-                out.append(f'<polygon points="{pts}" fill="{"#e3b341" if th["dark"] else th["key"]}"/>')
-            out.append(txt(x, 108, s, 11.5, c, th, extra=' xml:space="preserve"'))
+                out.append(f'<polygon points="{pts}" fill="{th["muted"] if th["dark"] else th["key"]}"/>')
+            if th["dark"] and s.startswith("● "):  # github colours the dot, not the name
+                out.append(f'<circle cx="{x + 4.5}" cy="104" r="4.5" fill="{c}"/>'
+                           + txt(x + 14, 108, s[2:], 11.5, th["muted"], th))
+            else:
+                out.append(txt(x, 108, s, 11.5, c, th, extra=' xml:space="preserve"'))
             x += len(s) * 7.1 + 16
     css = ".roll{animation:roll 30s linear infinite}@keyframes roll{to{transform:translateX(-4px)}}"
     return svg(w, h, "".join(out), f"{pr['repo']}: {pr['note']}", css)
@@ -379,12 +441,17 @@ def project(pr, meta, th):
 
 # --- headings, the key, the footer ---------------------------------------------
 
-def heading(text, n, th):
+def heading(text, n, th, count=None):
     w, h = 860, 48
     if th["dark"]:
-        tw = len(text) * 12
-        body = (txt(2, 32, "❯", 18, "#58a6ff", th, 700) + txt(28, 32, text, 20, th["text"], th, 600)
-                + f'<line x1="{28 + tw + 18:.0f}" x2="{w - 2}" y1="26" y2="26" stroke="#21262d"/>')
+        tw = len(text) * 10.8
+        body = txt(2, 32, text, 18, th["text"], th, 600)
+        if count:
+            cw = len(str(count)) * 7.2 + 14
+            body += (f'<rect x="{tw + 12:.1f}" y="15" width="{cw:.1f}" height="20" rx="10" fill="#656c76" fill-opacity=".2"/>'
+                     + txt(tw + 12 + cw / 2, 29.5, str(count), 12, th["text"], th, 500, anchor="middle"))
+            tw += cw + 12
+        body += f'<line x1="{tw + 18:.0f}" x2="{w - 2}" y1="26" y2="26" stroke="#3d444d" stroke-opacity=".7"/>'
     else:
         cap = text.upper()
         tw = len(cap) * 16.5
@@ -434,11 +501,13 @@ def key(th):
 def pill(label, glyph, th):
     w, h = int(46 + len(label) * 7.6), 40
     if th["dark"]:
-        body = frame(w, h, th).replace('rx="12"', 'rx="20"')
+        glyph = "@" if glyph == "✉" else glyph  # the envelope falls back to a colour emoji
+        body = (f'<rect x=".5" y=".5" width="{w - 1}" height="{h - 1}" rx="20" fill="#212830" stroke="#3d444d"/>'
+                f'<line x1="18" x2="{w - 18}" y1="1" y2="1" stroke="#ffffff" stroke-opacity=".08"/>')
     else:
         body = (f'<rect x="1" y="1" width="{w - 2}" height="{h - 2}" rx="19" fill="{th["bg1"]}" stroke="{th["text"]}" '
                 f'stroke-width="1.2"/>')
-    body += txt(20, 25.5, glyph, 14, "#58a6ff" if th["dark"] else th["prompt"], th, 700, anchor="middle")
+    body += txt(20, 25.5, glyph, 14, th["muted"] if th["dark"] else th["prompt"], th, 700, anchor="middle")
     body += txt(34, 25, label, 13, th["text"], th)
     return svg(w, h, body, label)
 
@@ -473,12 +542,13 @@ def build():
         repo, num = ref.split("#")
         prs[ref] = get(f"https://api.github.com/repos/{repo}/pulls/{num}")
 
+    counts = {"shipped": len(cfg["packages"]), "merged upstream": len(cfg["prs"]), "~/work": len(cfg["projects"])}
     files = {}
     for name, th in (("dark", DARK), ("light", LIGHT)):
         files[f"terminal-{name}"] = terminal(th, version)
         files[f"key-{name}"] = key(th)
         for i, text in enumerate(HEADINGS, 1):
-            files[f"h-{slug(text)}-{name}"] = heading(text, i, th)
+            files[f"h-{slug(text)}-{name}"] = heading(text, i, th, counts.get(text))
         for i, p in enumerate(cfg["packages"]):
             files[f"pkg-{slug(p['name'])}-{name}"] = package(p, stats[p["name"]], th, i)
         for ref in cfg["prs"]:
