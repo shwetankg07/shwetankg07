@@ -9,7 +9,7 @@
       "repo": "loopback"
     },
     {
-      "repo": "shwetank.dev",
+      "repo": "shwetank.is-a.dev",
       "ring": true,
       "moons": [
         "npx-card"
@@ -42,16 +42,6 @@
     },
     {
       "repo": "LeetCode-Exporter"
-    },
-    {
-      "repo": "chalYaaar",
-      "moons": 6,
-      "private": {
-        "language": "JavaScript",
-        "size": 26912,
-        "created_at": "2026-05-27"
-      },
-      "href": "https://instagram.com/chalyaaar"
     }
   ]
 }
