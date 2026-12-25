@@ -32,13 +32,14 @@ OUT = os.path.join(HERE, "..", "dist")
 
 W, H = 1200, 660
 CX, CY = 600, 330
-TILT = 0.42             # ry / rx of every orbit: how steeply we look down
+TILT = 0.45             # ry / rx of every orbit: how steeply we look down
 R_IN, R_OUT = 125, 470  # innermost and outermost planet orbits
 PROBE_R = 84
 BELT = (498, 548)
 T_IN = 18.0             # seconds per orbit at R_IN, the rest follow Kepler
 DEPTH = 0.2             # how much bigger a planet looks on the near side
-SUN_R = 36
+MILKY = -27             # the slope of the milky way, in degrees
+SUN_R = 38
 
 # dark-mode surface colours per language, deep to bright
 RAMP = {
@@ -195,6 +196,16 @@ def clamp(t):
     return min(max(t, 0.0), 1.0)
 
 
+def pack(w, h, kind, raw, *extra):
+    """a PNG file as a data URI. kind is the colour type, raw the filtered rows, extra any (name, bytes) chunks"""
+    def chunk(name, data):
+        return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+
+    data = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, kind, 0, 0, 0))
+            + b"".join(chunk(*e) for e in extra) + chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b""))
+    return "data:image/png;base64," + base64.b64encode(data).decode()
+
+
 def png(w, h, px, channels):
     """px is a flat list of 0-255 values; rows use the Sub filter, which
     smooth noise compresses far better under"""
@@ -204,14 +215,7 @@ def png(w, h, px, channels):
         raw.append(1)
         raw += bytes(row[:channels])
         raw += bytes((row[i] - row[i - channels]) & 255 for i in range(channels, stride))
-
-    def chunk(kind, data):
-        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-
-    color = 6 if channels == 4 else 2
-    data = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, color, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b""))
-    return "data:image/png;base64," + base64.b64encode(data).decode()
+    return pack(w, h, 6 if channels == 4 else 2, raw)
 
 
 def planet_texture(p):
@@ -249,64 +253,107 @@ def planet_texture(p):
     return png(w, h, px, 3)
 
 
-def sun_texture():
-    w, h = 192, 96
-    n = Noise("sun", 16)
-    stops = [(196, 66, 8), (250, 136, 28), (255, 202, 104), (255, 247, 218)]
-    px = []
+def tinted(w, h, tone, stops):
+    """a PNG of tone(column, row), each 0 to 1 along the colours in stops. One byte a pixel where png() needs
+    three, which is what pays for the finer textures"""
+    raw = bytearray()
     for y in range(h):
-        v = (y + 0.5) / h
-        for x in range(w):
-            u = (x + 0.5) / w
-            g = fbm(n, u * 48, v * 24, 3) * 0.6 + fbm(n, u * 8, v * 4 + 90, 3) * 0.4
-            px += ramp_at(stops, g * 1.6 - 0.25)
-    return png(w, h, px, 3)
+        row = [int(clamp(tone(x, y)) * 63) for x in range(w)]
+        raw += bytes([1, row[0]]) + bytes((b - a) & 255 for a, b in zip(row, row[1:]))
+    return pack(w, h, 3, raw, (b"PLTE", bytes(int(v) for k in range(64) for v in ramp_at(stops, k / 63))))
+
+
+def star_texture(rnd):
+    """fifteen hundred faint stars, most of them crowding the milky way. As shapes they cost more to draw on
+    every frame than everything else together, so they are one see-through picture"""
+    k, tints = 1.5, ((255, 255, 255), (207, 224, 255), (255, 230, 196))
+    w, h = int(W * k), int(H * k)
+    rows = [bytearray(w) for _ in range(h)]
+    lx, ly = math.cos(math.radians(MILKY)), math.sin(math.radians(MILKY))
+    for n in range(1500):
+        x, y, r = rnd.uniform(0, W), rnd.uniform(0, H), rnd.choice((.35, .45, .45, .6, .85))
+        if n < 950:
+            t, off = rnd.uniform(-720, 720), rnd.gauss(0, 58)
+            x, y, r = W / 2 + t * lx - off * ly, H / 2 + t * ly + off * lx, rnd.choice((.3, .3, .4, .55))
+        x, y, r, light, tint = x * k, y * k, r * k, rnd.choice((.35, .6, .85)), rnd.randrange(3)
+        for j in range(max(0, int(y) - 2), min(h, int(y) + 3)):
+            for i in range(max(0, int(x) - 2), min(w, int(x) + 3)):
+                level = int(20 * light * clamp(r + 0.5 - math.hypot(i + 0.5 - x, j + 0.5 - y)))
+                if level > rows[j][i] % 21:
+                    rows[j][i] = tint * 21 + level
+    return pack(w, h, 3, b"".join(b"\0" + r for r in rows), (b"PLTE", bytes(v for t in tints for v in t * 21)),
+                (b"tRNS", bytes(255 * v // 20 for _ in tints for v in range(21))))
+
+
+def sun_texture():
+    """boiling granules with dark lanes between them, over broad bright and dim regions"""
+    w, h = 256, 128
+    n = Noise("sun", 16)
+
+    def tone(x, y):
+        u, v = (x + 0.5) / w, (y + 0.5) / h
+        cells = fbm(n, u * 80, v * 40, 2)
+        lanes = abs(2 * fbm(n, u * 32, v * 16 + 50, 3) - 1)
+        broad = fbm(n, u * 8, v * 4 + 90, 3)
+        return 0.5 + 0.75 * (cells - 0.5) + 0.5 * (lanes - 0.2) + 1.1 * (broad - 0.5)
+    return tinted(w, h, tone, [(206, 72, 6), (248, 128, 22), (255, 184, 66), (255, 226, 150), (255, 250, 226)])
 
 
 def corona_texture():
-    """streaky light around the sun; drawn 10x the sun's radius, spun slowly"""
-    s = 144
+    """long rays around the sun, longer on some sides; drawn 10x the sun's radius, spun slowly"""
+    s = 176
     c0, R = s / 2, s / 20
-    n = Noise("corona", 32)
+    n, sides = Noise("corona", 32), Noise("sides", 8)
     px = []
     for y in range(s):
         for x in range(s):
             dx, dy = x + 0.5 - c0, y + 0.5 - c0
-            d = math.hypot(dx, dy) / R
+            d = max(math.hypot(dx, dy) / R, 1)
             a = (math.atan2(dy, dx) / (2 * math.pi)) % 1
-            streak = clamp((fbm(n, a * 32, d * 0.5, 4) - 0.38) / 0.5) ** 1.7
-            fall = math.exp(-(d - 1) * 0.9) if d > 1 else 1
-            soft = math.exp(-(d - 1) * 2.6) if d > 1 else 1
-            alpha = clamp(fall * streak * 1.3 + soft * 0.7) * clamp((9.2 - d) / 2.5)
-            px += mix((255, 160, 70), (255, 238, 205), streak) + (alpha * 255,)
+            ray = clamp((fbm(n, a * 64, d * 0.16, 4) - 0.4) / 0.36) ** 1.6
+            reach = 0.55 + 1.5 * clamp(fbm(sides, a * 8, 3, 2) * 1.8 - 0.5)
+            rays = ray * math.exp(-(d - 1) / reach / 1.25)
+            soft = math.exp(-(d - 1) * 2.2)
+            alpha = clamp(rays * 0.85 + soft * 0.75) * clamp((9.4 - d) / 3)
+            px += mix((255, 150, 62), (255, 240, 212), clamp(soft + rays * 0.8)) + (alpha * 255,)
     return png(s, s, px, 4)
 
 
 def sky_texture():
-    """nebula and a milky way band, baked onto the page colour so the edges
+    """the milky way edge on, with its dust lanes, and two nebulae. Baked onto the page colour so the edges
     vanish into GitHub's background; low-res, it's all soft anyway"""
-    w, h = 240, 132
+    w, h = 320, 176
     n1, n2, n3 = Noise("sky1", 64), Noise("sky2", 64), Noise("sky3", 64)
-    centre, edge = (12, 20, 46), (13, 17, 23)
-    hues = [(110, 64, 201), (31, 111, 235), (40, 150, 190), (219, 97, 162)]
-    lx, ly = math.cos(math.radians(-24)), math.sin(math.radians(-24))  # band direction
+    centre, edge = (11, 17, 36), (13, 17, 23)
+    clouds = [  # where, how wide, colour
+        (-330, 150, 210, (36, 128, 190)), (-150, 205, 150, (70, 92, 214)), (395, -120, 200, (176, 62, 140)),
+        (250, -215, 150, (112, 70, 206))]
+    lx, ly = math.cos(math.radians(MILKY)), math.sin(math.radians(MILKY))
     px = []
     for y in range(h):
         v = (y + 0.5) / h
         for x in range(w):
             u = (x + 0.5) / w
-            base = mix(centre, edge, clamp(math.hypot(u - 0.5, (v - 0.5) * h / w) / 0.55))
-            win = clamp(math.sin(math.pi * u) * 1.6) * clamp(math.sin(math.pi * v) * 1.6)
-            q = fbm(n1, u * 4, v * 2.2, 4)
-            dens = clamp((fbm(n2, u * 5 + q * 2.2, v * 2.8 + q * 2.2, 5) - 0.44) / 0.3) ** 1.4
-            col = ramp_at(hues, fbm(n3, u * 2, v * 1.2, 3) * 1.6 - 0.3)
-            # distance from the milky way's centre line, in canvas units
-            X, Y = (u - 0.5) * W, (v - 0.55) * H
-            dist = abs(-ly * X + lx * Y) / W
-            band = math.exp(-(dist / 0.085) ** 2) * (0.55 + 0.9 * (fbm(n3, u * 9, v * 5 + 40, 4) - 0.5))
-            lane = clamp((fbm(n1, u * 12, v * 7 + 70, 4) - 0.55) / 0.15) * math.exp(-(dist / 0.03) ** 2)
-            glow = band * (1 - 0.7 * lane)
-            px += tuple(base[k] + (col[k] * dens * 0.3 + (170, 185, 225)[k] * glow * 0.14) * win for k in range(3))
+            X, Y = (u - 0.5) * W, (v - 0.5) * H
+            win = clamp(math.sin(math.pi * u) * 1.9) * clamp(math.sin(math.pi * v) * 1.7)
+            warp = fbm(n1, u * 4, v * 2.2, 4) - 0.5
+            across, along = lx * Y - ly * X + warp * 150, lx * X + ly * Y
+            grain = fbm(n2, u * 14 + warp * 4, v * 7.7 + warp * 4, 5)
+            ridge = 1 - abs(2 * fbm(n3, u * 9 + warp * 5, v * 5 + warp * 3, 5) - 1)
+            lane = clamp((ridge - 0.74) / 0.2) * math.exp(-(across / 62) ** 2)
+            bulge = math.exp(-(across / 74) ** 2 - ((along - 60) / 330) ** 2)
+            light = (math.exp(-(across / 105) ** 2) * (0.2 + 1.5 * (grain - 0.32)) + bulge * 0.35) * (1 - 0.8 * lane)
+            glow = mix((120, 146, 214), (232, 190, 168), clamp(bulge * 1.1))
+            c = list(mix(centre, edge, clamp(math.hypot(X, Y * 1.5) / 640)))
+            for k in range(3):
+                c[k] += glow[k] * max(light, 0) * 0.4 * win
+            for cx, cy, size, hue in clouds:
+                near = math.exp(-((X - cx) ** 2 + (Y - cy) ** 2) / size ** 2)
+                if near > 0.02:
+                    gas = near * clamp((grain * 0.6 + ridge * 0.5 - 0.5) / 0.4) ** 1.3 * 0.36 * win
+                    for k in range(3):
+                        c[k] += hue[k] * gas
+            px += c
     return png(w, h, px, 3)
 
 
@@ -318,12 +365,12 @@ def link(href, tip, inner):
     return f'<a href="{escape(href)}"><title>{escape(tip)}</title>{inner}</a>'
 
 
-def orbiting(r, T, delay, body, layer, arm=""):
+def orbiting(r, T, delay, body, layer):
     """body drawn at radius r around the current origin, on the 'f'ront or
     'b'ack half of its orbit (the other half is hidden in this copy)."""
     c = clock(T, delay)
     return (
-        f'<g class="{layer}" {c}><g transform="scale(1,{TILT})"><g class="o" {c}>{arm}'
+        f'<g class="{layer}" {c}><g transform="scale(1,{TILT})"><g class="o" {c}>'
         f'<g transform="translate({r:.1f},0)"><g class="c" {c}>'
         f'<g transform="scale(1,{1 / TILT:.4f})">{body}</g></g></g></g></g></g>'
     )
@@ -347,7 +394,9 @@ def planet(p, i, th):
     back, front, defs = [], [], []
 
     if th["dark"]:
-        glow = pr * (1.9 + 0.12 * math.sqrt(p["stars"]))
+        glow, lit = pr * (1.9 + 0.12 * math.sqrt(p["stars"])), RAMP.get(p["lang"], RAMP_OTHER)[2]
+        defs.append(f'<radialGradient id="air{i}"><stop offset=".78" stop-color="{lit}" stop-opacity=".75"/>'
+                    f'<stop offset="1" stop-color="{lit}" stop-opacity="0"/></radialGradient>')
         back.append(f'<circle r="{glow:.1f}" fill="url(#glow-{key})" opacity="{min(1, .32 + .06 * p["stars"]):.2f}"/>')
     elif p["stars"]:
         g = pr + 3 + 2.2 * math.sqrt(p["stars"])
@@ -356,7 +405,8 @@ def planet(p, i, th):
 
     if p["ring"]:
         if th["dark"]:  # banded, with a gap, like the real thing
-            bands = ((1.38, 1.2, .3), (1.55, 2.6, .55), (1.72, 1.2, .35), (1.93, 3.2, .5), (2.12, 1.1, .28))
+            bands = ((1.36, .8, .25), (1.46, 1.3, .45), (1.57, 1.9, .72), (1.68, 1, .5), (1.88, 2.1, .62), (2, .9, .4),
+                     (2.12, .6, .25))
             colour = mix(rgb(RAMP.get(p["lang"], RAMP_OTHER)[3]), (232, 220, 192), .6)
             colour = "#%02x%02x%02x" % tuple(int(k) for k in colour)
         else:
@@ -379,6 +429,7 @@ def planet(p, i, th):
         defs.append(f'<image id="tx{i}" width="4" height="2" preserveAspectRatio="none" href="{planet_texture(p)}"/>')
         day = rnd.uniform(14, 26) if pr >= 15 else rnd.uniform(24, 44)
         body = [
+            f'<g class="s" {c}><circle cx="{pr * .09:.1f}" r="{pr * 1.2:.1f}" fill="url(#air{i})"/></g>'
             f'<g transform="scale({pr:.2f})"><g clip-path="url(#unit)">'
             f'<g class="roll" style="animation-duration:{day:.1f}s"><use href="#tx{i}" x="-1" y="-1"/>'
             f'<use href="#tx{i}" x="3" y="-1"/></g></g><circle r="1" fill="url(#limb)"/></g>',
@@ -386,45 +437,47 @@ def planet(p, i, th):
             f'<circle r="{pr - .6:.1f}" fill="none" stroke="url(#rim)" stroke-width="1.4"/></g>',
         ]
     else:
-        body = [f'<circle r="{pr:.1f}" fill="url(#p-{key})"/>']
-        if pr >= 13:
-            lines = []
-            for _ in range(3):
-                y = rnd.uniform(-pr * .8, pr * .6)
-                lines.append(f'<line x1="{-pr:.1f}" x2="{pr:.1f}" y1="{y:.1f}" y2="{y:.1f}" '
-                             f'stroke="{th["label"]}" stroke-width=".5" opacity=".6"/>')
-            body.append(f'<g clip-path="url(#cp{i})">{"".join(lines)}</g>')
-            defs.append(f'<clipPath id="cp{i}"><circle r="{pr:.1f}"/></clipPath>')
-        # engraved shadow: hatching over the far half, terminator bulging into it
-        body.append(
-            f'<g class="s" {c}><path d="M0,{-pr:.1f}A{pr:.1f},{pr:.1f} 0 0 0 0,{pr:.1f}'
-            f'A{pr * .4:.1f},{pr:.1f} 0 0 1 0,{-pr:.1f}Z" fill="url(#hatch)"/></g>'
-            f'<circle r="{pr:.1f}" fill="none" stroke="{th["label"]}" stroke-width=".9"/>')
+        # engraved: broken lines along the parallels, and a shadow cut along the meridians that turns with the sun
+        cuts = []
+        for k in range(1, 9):
+            lat = math.radians(-74 + 17 * k)
+            y, rx = pr * math.sin(lat) * .94, pr * math.cos(lat) * .98
+            cuts.append(f'<path d="M{-rx:.1f},{y:.1f}A{rx:.1f},{rx * .3:.1f} 0 0 0 {rx:.1f},{y:.1f}" stroke-width="'
+                        f'{rnd.choice((.35, .5, .8))}" stroke-dasharray="{rnd.uniform(.5, 1.6) * pr:.1f} '
+                        f'{rnd.uniform(1, 4):.1f} {rnd.uniform(.2, .7) * pr:.1f} {rnd.uniform(1, 6):.1f}"/>')
+        dusk = []
+        for k in range(8):
+            f, a = .2 + .11 * k, math.radians(38 + 5.6 * k)
+            x, y = pr * f * math.cos(a), pr * math.sin(a)
+            dusk.append(f'<path d="M{-x:.1f},{-y:.1f}A{pr * f:.1f},{pr:.1f} 0 0 0 {-x:.1f},{y:.1f}" '
+                        f'stroke-width="{.35 + .11 * k:.2f}"/>')
+        body = [f'<circle r="{pr:.1f}" fill="url(#p-{key})"/><g fill="none" stroke="{th["label"]}">'
+                f'<g opacity=".55">{"".join(cuts)}</g><g class="s" {c}>{"".join(dusk)}</g>'
+                f'<circle r="{pr:.1f}" stroke-width="1.1"/></g>']
 
-    label = upright(f'<text y="{pr + 17:.1f}" class="lb">{p["name"]}</text>', th)
+    drop = pr + 17 if th["dark"] or not p["stars"] else pr + 18 + 2.2 * math.sqrt(p["stars"])
+    label = upright(f'<text y="{drop:.1f}" class="lb">{p["name"]}</text>', th)
     inner = f'{label}<g class="d" {c}>{"".join(back + body + front)}</g>'
-    arm = ""
-    if not th["dark"]:
-        arm = (f'<line x2="{p["r"]:.1f}" stroke="{th["brass"]}" stroke-width="1.1" '
-               f'vector-effect="non-scaling-stroke" opacity=".85"/>')
     tip = f"{p['name']}: {p['note']}" if p["note"] else p["name"]
-    return "".join(defs), (lambda layer: link(p["href"], tip, orbiting(p["r"], T, delay, inner, layer, arm)))
+    return "".join(defs), (lambda layer: link(p["href"], tip, orbiting(p["r"], T, delay, inner, layer)))
 
 
 def trail(p, th):
-    """a fading arc that follows each planet round, drawn in the flat orbit
-    plane so it rides the same spin"""
-    colour = RAMP.get(p["lang"], RAMP_OTHER)[2]
-    T = period(p["r"])
-    r, segs, span = p["r"], 14, 70
+    """a fading arc that follows each planet round (on light, the arm that carries it),
+    drawn in the flat orbit plane so it rides the same spin.
+    Every arc starts at the planet and they get longer, so the light piles up there with no seams"""
+    colour, r = RAMP.get(p["lang"], RAMP_OTHER)[2], p["r"]
+    T, n, span = period(r), 9, 105
+    if not th["dark"]:  # the orrery's brass arm
+        return (f'<g class="o" {clock(T, p["phase"] * T)}><line x2="{r:.1f}" stroke="{th["brass"]}" stroke-width="1.1" '
+                f'vector-effect="non-scaling-stroke" opacity=".85"/></g>')
     arcs = []
-    for k in range(segs):
-        a1, a2 = math.radians(-span * (k + 1) / segs), math.radians(-span * k / segs)
-        arcs.append(f'<path d="M{r * math.cos(a1):.1f},{r * math.sin(a1):.1f}A{r:.1f},{r:.1f} 0 0 1 '
-                    f'{r * math.cos(a2):.1f},{r * math.sin(a2):.1f}" stroke-width="{2.4 * (1 - k / segs) + .4:.2f}" '
-                    f'opacity="{.55 * (1 - k / segs) ** 1.6:.3f}" vector-effect="non-scaling-stroke"/>')
-    return (f'<g class="o" {clock(T, p["phase"] * T)} stroke="{colour}" fill="none" '
-            f'stroke-linecap="round">{"".join(arcs)}</g>')
+    for k in range(1, n + 1):
+        a = math.radians(-span * (k / n) ** 1.5)
+        arcs.append(f'<path d="M{r * math.cos(a):.1f},{r * math.sin(a):.1f}A{r:.1f},{r:.1f} 0 0 1 {r:.1f},0" '
+                    f'stroke-width="{3.2 - 2.4 * k / n:.2f}" vector-effect="non-scaling-stroke"/>')
+    return (f'<g class="o" {clock(T, p["phase"] * T)} stroke="{colour}" stroke-opacity=".15" fill="none">'
+            f'{"".join(arcs)}</g>')
 
 
 def probe_body(name, th):
@@ -483,8 +536,10 @@ def comet(k, name, th):
     head = th["comet"]
     look = (
         f'<g style="animation:ct{k} {run}">'
-        + (f'<path d="M0,-1.1L120,0L0,1.1Z" fill="url(#ion)"/>' if th["dark"] else "")
-        + f'<path d="M0,-3C30,-3.4 56,-1 82,6L80,9C54,4 28,3.4 0,3Z" fill="url(#tail)"/></g>'
+        + (f'<path d="M0,-1.1L120,-3L120,-1L0,1.1Z" fill="url(#ion)"/>' if th["dark"] else "")
+        + "".join(f'<path d="M0,-1.6C30,{-1 - 2 * f:.1f} 56,{3 - 4 * f:.1f} 88,{8 - 7 * f:.1f}L88,{8 + 7 * f:.1f}'
+                  f'C54,{4 + 4 * f:.1f} 28,{2 + 2 * f:.1f} 0,1.6Z" fill="url(#tail)" opacity="{o}"/>'
+                  for f, o in ((1, .3), (.6, .35), (.25, .5))) + "</g>"
         + (f'<circle r="8" fill="url(#chalo)"/>' if th["dark"] else "")
         + f'<circle r="2.4" fill="{head}"/>'
         + upright(f'<text x="7" y="-8" class="lb sm st">{name}</text>', th)
@@ -517,10 +572,10 @@ def keyframes():
 def gradients(th):
     ink = th["label"]
     g = [
-        '<linearGradient id="shade">'
-        f'<stop offset="0" stop-color="{th["shade"]}" stop-opacity=".92"/>'
-        f'<stop offset=".4" stop-color="{th["shade"]}" stop-opacity=".7"/>'
-        f'<stop offset=".6" stop-color="{th["shade"]}" stop-opacity="0"/></linearGradient>',
+        '<radialGradient id="shade" cx=".95" r="1">'  # centred on the lit side, so the terminator is curved
+        f'<stop offset=".36" stop-color="{th["shade"]}" stop-opacity="0"/>'
+        f'<stop offset=".62" stop-color="{th["shade"]}" stop-opacity=".78"/>'
+        f'<stop offset=".9" stop-color="{th["shade"]}" stop-opacity=".94"/></radialGradient>',
         f'<pattern id="hatch" width="2.6" height="2.6" patternUnits="userSpaceOnUse" patternTransform="rotate(35)">'
         f'<line y2="2.6" stroke="{ink}" stroke-width=".75"/></pattern>',
         f'<linearGradient id="tail"><stop offset="0" stop-color="{th["comet"]}" stop-opacity=".8"/>'
@@ -534,6 +589,17 @@ def gradients(th):
             '<radialGradient id="limb"><stop offset=".55" stop-color="#000" stop-opacity="0"/>'
             '<stop offset=".88" stop-color="#000" stop-opacity=".35"/>'
             '<stop offset="1" stop-color="#000" stop-opacity=".7"/></radialGradient>',
+            '<linearGradient id="rock" x2=".7" y2="1"><stop offset="0" stop-color="#d8c8ae"/>'
+            '<stop offset="1" stop-color="#4c443b"/></linearGradient>'
+            '<radialGradient id="galaxy"><stop offset="0" stop-color="#ffeccb" stop-opacity=".6"/>'
+            '<stop offset=".35" stop-color="#a9bdf0" stop-opacity=".25"/>'
+            '<stop offset="1" stop-color="#7f9be8" stop-opacity="0"/></radialGradient>'
+            '<radialGradient id="sunedge"><stop offset=".76" stop-color="#fff0c0" stop-opacity="0"/>'
+            '<stop offset=".86" stop-color="#fff0c0" stop-opacity=".5"/>'
+            '<stop offset="1" stop-color="#ffdb8a" stop-opacity="0"/></radialGradient>'
+            '<radialGradient id="flare"><stop offset="0" stop-color="#ffe9c0" stop-opacity=".75"/>'
+            '<stop offset=".4" stop-color="#ffb45e" stop-opacity=".22"/>'
+            '<stop offset="1" stop-color="#ffb45e" stop-opacity="0"/></radialGradient>',
             '<radialGradient id="moon" cx=".38" cy=".35"><stop offset="0" stop-color="#e6ebf1"/>'
             '<stop offset="1" stop-color="#5b636e"/></radialGradient>',
             '<linearGradient id="ion"><stop offset="0" stop-color="#8fc3ff" stop-opacity=".75"/>'
@@ -545,8 +611,8 @@ def gradients(th):
             '<stop offset="1" stop-color="#ff9a3c" stop-opacity="0"/></radialGradient>'
             '<radialGradient id="sunlimb"><stop offset="0" stop-color="#fff6d8" stop-opacity=".6"/>'
             '<stop offset=".55" stop-color="#ffd27a" stop-opacity="0"/>'
-            '<stop offset=".86" stop-color="#ff7a00" stop-opacity=".3"/>'
-            '<stop offset="1" stop-color="#a83200" stop-opacity=".85"/></radialGradient>',
+            '<stop offset=".84" stop-color="#ff8410" stop-opacity=".34"/>'
+            '<stop offset="1" stop-color="#e8590c" stop-opacity=".7"/></radialGradient>',
             '<radialGradient id="bloom"><stop offset="0" stop-color="#ffd08a" stop-opacity=".5"/>'
             '<stop offset=".2" stop-color="#ff9a3c" stop-opacity=".2"/>'
             '<stop offset=".55" stop-color="#ff7a1a" stop-opacity=".05"/>'
@@ -567,33 +633,37 @@ def gradients(th):
     return "".join(g)
 
 
+def constellation(x, y, size, stars, lines, th):
+    """a real one, faint, in a corner the planets never reach. stars: (x, y, magnitude)"""
+    at = [(x + a * size, y + b * size, mag) for a, b, mag in stars]
+    run = "".join(f"M{at[a][0]:.0f},{at[a][1]:.0f}L{at[b][0]:.0f},{at[b][1]:.0f}" for a, b in lines)
+    ink = "#8fb4e8" if th["dark"] else th["label"]
+    dots = "".join(f'<circle cx="{a:.0f}" cy="{b:.0f}" r="{max(.9, 2.9 - .55 * mag):.1f}"/>' for a, b, mag in at)
+    return (f'<path d="{run}" fill="none" stroke="{ink}" stroke-width=".7" opacity="{.32 if th["dark"] else .5}"'
+            f'{"" if th["dark"] else chr(32) + "stroke-dasharray=" + chr(34) + "3 3" + chr(34)}/>'
+            f'<g fill="{"#eaf2ff" if th["dark"] else ink}" opacity=".9">{dots}</g>')
+
+
+# the plough and orion, with the stars' own magnitudes
+PLOUGH = ([(0, .32, 1.9), (.2, .18, 2.2), (.36, .27, 1.8), (.55, .33, 3.3), (.62, .56, 2.4), (.93, .52, 2.3),
+           (.95, .22, 1.8)], [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 6), (6, 3)])
+ORION = ([(.1, .08, .5), (.62, .12, 1.6), (.3, .5, 1.7), (.39, .47, 1.7), (.48, .43, 2.2), (.2, .97, 2.1),
+          (.76, .9, .2), (.4, -.12, 3.3)], [(0, 7), (7, 1), (0, 2), (1, 4), (2, 3), (3, 4), (2, 5), (4, 6), (5, 6)])
+
+
 def sky(th, rnd):
     ink, parts = th["label"], []
     if th["dark"]:
         parts.append(f'<image width="{W}" height="{H}" preserveAspectRatio="none" href="{sky_texture()}"/>')
-        tints = ("#ffffff", "#ffffff", "#cfe0ff", "#ffe9c9", "#ffd6d6")
-        lx, ly = math.cos(math.radians(-24)), math.sin(math.radians(-24))
-        for k in range(470):
-            if k < 200:  # dust of faint stars crowding the milky way
-                t, off = rnd.uniform(-700, 700), rnd.gauss(0, 42)
-                x, y = W / 2 + t * lx - off * ly, H * .55 + t * ly + off * lx
-                r, op = rnd.uniform(.25, .7), rnd.uniform(.25, .7)
-            else:
-                x, y = rnd.uniform(0, W), rnd.uniform(0, H)
-                r = rnd.uniform(1.3, 1.9) if rnd.random() < .06 else rnd.uniform(.3, 1.15)
-                op = rnd.uniform(.3, .95)
-            if not (0 <= x <= W and 0 <= y <= H):
-                continue
-            tw = ""
-            if rnd.random() < .28:
-                tw = (f' class="tw" style="animation-duration:{rnd.uniform(2, 6):.1f}s;'
-                      f'animation-delay:-{rnd.uniform(0, 6):.1f}s"')
-            parts.append(f'<circle cx="{x:.0f}" cy="{y:.0f}" r="{r:.2f}" fill="{rnd.choice(tints)}" '
-                         f'opacity="{op:.2f}"{tw}/>')
-        for _ in range(6):  # a few bright ones with webb-style spikes
-            x, y, s = rnd.uniform(40, W - 40), rnd.uniform(30, H - 30), rnd.uniform(8, 14)
-            while math.hypot(x - CX, (y - CY) * 2) < 320:
-                x, y = rnd.uniform(40, W - 40), rnd.uniform(30, H - 30)
+        parts.append(f'<image width="{W}" height="{H}" href="{star_texture(rnd)}"/>')
+        for _ in range(70):
+            parts.append(f'<circle class="tw" cx="{rnd.uniform(4, W - 4):.0f}" cy="{rnd.uniform(4, H - 4):.0f}" '
+                         f'r="{rnd.uniform(.7, 1.3):.1f}" fill="#fff" '
+                         f'style="animation-duration:{rnd.uniform(2, 6):.1f}s;'
+                         f'animation-delay:-{rnd.uniform(0, 6):.1f}s"/>')
+        parts.append('<g transform="translate(128,92) rotate(-32)"><ellipse rx="34" ry="9" fill="url(#galaxy)"/>'
+                     '<ellipse rx="17" ry="5" fill="url(#galaxy)"/><circle r="2.2" fill="#fff4dc" opacity=".9"/></g>')
+        for x, y, s in ((286, 34, 9), (1158, 446, 13), (243, 622, 13), (716, 26, 8), (985, 612, 9), (38, 318, 10)):
             spikes = "".join(f'<path d="M0,-.7L{s:.1f},0L0,.7Z" fill="url(#spike)" transform="rotate({a})"/>'
                              for a in (0, 60, 120, 180, 240, 300))
             parts.append(f'<g transform="translate({x:.0f},{y:.0f})">{spikes}<circle r="1.5" fill="#fff"/></g>')
@@ -606,64 +676,89 @@ def sky(th, rnd):
             parts.append(f'<path d="M{x:.0f},{y - s:.1f}L{x + s * .28:.1f},{y:.0f}L{x:.0f},{y + s:.1f}'
                          f'L{x - s * .28:.1f},{y:.0f}ZM{x - s:.1f},{y:.0f}L{x:.0f},{y + s * .28:.1f}'
                          f'L{x + s:.1f},{y:.0f}L{x:.0f},{y - s * .28:.1f}Z" fill="{ink}" opacity=".55"/>')
-        ticks = []
-        for d in range(0, 360, 5):
-            a, ln = math.radians(d), (12 if d % 30 == 0 else 6)
-            ticks.append(f'<line x1="{562 * math.cos(a):.1f}" y1="{562 * math.sin(a):.1f}" '
-                         f'x2="{(562 + ln) * math.cos(a):.1f}" y2="{(562 + ln) * math.sin(a):.1f}" '
-                         f'stroke-width=".7" vector-effect="non-scaling-stroke"/>')
-        parts.append(  # graduated rim, like the brass ring on an armillary
-            f'<g transform="translate({CX},{CY}) scale(1,{TILT})" stroke="{ink}" fill="none" opacity=".6">'
-            f'<circle r="562" stroke-width="1" vector-effect="non-scaling-stroke"/>'
-            f'<circle r="574" stroke-width=".6" vector-effect="non-scaling-stroke"/>{"".join(ticks)}</g>')
+        turn = 2 * math.pi * 568 / 72
+        parts.append(  # a graduated rim, black and white every five degrees like the edge of a chart
+            f'<g transform="translate({CX},{CY}) scale(1,{TILT})" stroke="{ink}" fill="none">'
+            f'<circle r="568" stroke-width="9" stroke-dasharray="{turn:.3f}" opacity=".72"/>'
+            f'<g stroke-width=".9"><circle r="562" vector-effect="non-scaling-stroke"/>'
+            f'<circle r="574" vector-effect="non-scaling-stroke"/></g></g>')
+    parts.append(constellation(44, H - 150, 150, *PLOUGH, th) + constellation(W - 142, 62, 92, *ORION, th))
     return "".join(parts)
 
 
 def belt(m, th, rnd):
-    """rocks ride elliptical paths with SMIL, which moves them without
-    squashing them (a spinning, squashed group turns every rock into a dash)"""
-    lanes = 7
+    """gravel is dots of a dashed line sliding along each lane, which costs one path for hundreds of grains; the
+    near half is bigger and brighter. The proper rocks, one per repo, ride the lanes with SMIL"""
+    lanes, dark = 11, th["dark"]
     T = period(sum(BELT) / 2)
-    paths, rocks = [], []
+    paths, rocks, gravel = [], [], []
     for k in range(lanes):
         r = BELT[0] + (BELT[1] - BELT[0]) * k / (lanes - 1)
         ry = r * TILT
         paths.append(f'<path id="bl{k}" d="M{r:.1f},0A{r:.1f},{ry:.1f} 0 1 1 {-r:.1f},0'
                      f'A{r:.1f},{ry:.1f} 0 1 1 {r:.1f},0"/>')
-    for k in range(len(m["belt"]) + 150):
-        big = k < len(m["belt"])  # one proper rock per repo, the rest is gravel
-        size = rnd.uniform(1.9, 2.8) if big else rnd.uniform(.5, 1.5)
-        op = 1 if big else rnd.uniform(.35, .85)
-        lane = rnd.randrange(lanes)
+        mid = 1 - abs(2 * k / (lanes - 1) - 1)  # crowded in the middle of the belt, thin at its edges
+        half = math.pi / 2 * (3 * (r + ry) - math.sqrt((3 * r + ry) * (r + 3 * ry)))  # ramanujan's half ellipse
+        for w, tint in ((.9, "#8d99a8"), (1.5, "#b8a890")) if dark else ((.8, th["belt"]), (1.4, th["belt"])):
+            gaps = [rnd.expovariate(1) * (34 - 20 * mid) * w + 2 for _ in range(26)]
+            turn, start = sum(gaps), rnd.uniform(0, 400)
+            for a, b, near in ((r, -r, 1), (-r, r, 0)):
+                shift = start + (0 if near else half)  # the far half carries on where the near one stopped
+                gravel.append(
+                    f'<path class="gr" d="M{a:.1f},0A{r:.1f},{ry:.1f} 0 0 1 {b:.1f},0" stroke="{tint}" '
+                    f'stroke-width="{w * (1.2 if near else .9):.2f}" stroke-opacity="{.8 if near else .5}" '
+                    f'stroke-dasharray="{" ".join(f"0 {g:.1f}" for g in gaps)}" stroke-dashoffset="{shift - turn:.1f}" '
+                    f'style="--from:{shift:.1f}px;--to:{shift - turn:.1f}px;'
+                    f'animation-duration:{T * (1 + k * .01) * turn / half / 2:.1f}s"/>')
+    for name in m["belt"]:
+        size, lane = rnd.uniform(2.2, 3.4), rnd.randrange(1, lanes - 1)
+        n = rnd.randint(6, 8)
+        edge = [(size * rnd.uniform(.72, 1.1), 2 * math.pi * k / n) for k in range(n)]
+        shape = "L".join(f"{d * math.cos(a):.1f},{d * math.sin(a) * .85:.1f}" for d, a in edge)
         rocks.append(
-            f'<circle cx="{rnd.uniform(-3, 3):.1f}" cy="{rnd.uniform(-2, 2):.1f}" r="{size:.2f}" opacity="{op:.2f}">'
-            f'<animateMotion dur="{T * (1 + lane * .015):.1f}s" begin="-{rnd.uniform(0, T):.1f}s" '
-            f'repeatCount="indefinite"><mpath href="#bl{lane}"/></animateMotion></circle>')
+            f'<path d="M{shape}Z">'
+            f'<animateMotion dur="{T * (1 + lane * .01):.1f}s" begin="-{rnd.uniform(0, T):.1f}s" '
+            f'repeatCount="indefinite"><mpath href="#bl{lane}"/></animateMotion></path>')
     dust = ""
-    if th["dark"]:
+    if dark:
         mid, width = sum(BELT) / 2, BELT[1] - BELT[0]
-        dust = (f'<g transform="scale(1,{TILT})" fill="none" stroke="#9fb0c8">'
-                + "".join(f'<circle r="{mid:.1f}" stroke-width="{width * f:.1f}" opacity=".014"/>'
-                          for f in (2.2, 1.9, 1.6, 1.35, 1.1, .9, .7, .5, .3))
+        dust = (f'<g transform="scale(1,{TILT})" fill="none" stroke="#c9ab86">'
+                + "".join(f'<circle r="{mid:.1f}" stroke-width="{width * f:.1f}" opacity=".011"/>'
+                          for f in (1.9, 1.6, 1.35, 1.1, .9, .7, .5, .3))
                 + "</g>")
-    return f'<defs>{"".join(paths)}</defs>{dust}<g fill="{th["belt"]}">{"".join(rocks)}</g>'
+    return (f'<defs>{"".join(paths)}</defs>{dust}<g fill="none" stroke-linecap="round">{"".join(gravel)}</g>'
+            f'<g fill="{"url(#rock)" if dark else th["moon"]}" stroke="{"#e7d9c2" if dark else th["belt"]}" '
+            f'stroke-width="{.25 if dark else .8}">{"".join(rocks)}</g>')
 
 
 def sun(th):
     if not th["dark"]:
         rays = []
         for k in range(24):
-            a = math.radians(k * 15)
-            L, wd = (46, 6) if k % 2 == 0 else (34, 4.5)
-            p1 = (27 * math.cos(a - math.radians(wd)), 27 * math.sin(a - math.radians(wd)))
-            p3 = (27 * math.cos(a + math.radians(wd)), 27 * math.sin(a + math.radians(wd)))
-            rays.append(f'<path d="M{p1[0]:.1f},{p1[1]:.1f}L{L * math.cos(a):.1f},{L * math.sin(a):.1f}'
-                        f'L{p3[0]:.1f},{p3[1]:.1f}Z"/>')
+            if k % 2:  # a flame: two waves that meet at the tip
+                rays.append(f'<path transform="rotate({k * 15})" d="M27,-3.4C33,-7 36,1 42,-3C46,-5 48,-1 52,1'
+                            f'C47,2 45,-1 42,1.6C37,6 34,-1 27,3.4Z"/>')
+            else:
+                rays.append(f'<path transform="rotate({k * 15})" d="M27,-3.6L56,0L27,3.6Z"/>'
+                            f'<path transform="rotate({k * 15})" d="M27,0H50" stroke-width=".5"/>')
         ink = th["label"]
-        return (f'<g transform="translate({CX},{CY})"><g class="o" {clock(160, 0)}>'
-                f'<g fill="url(#brass)" stroke="{ink}" stroke-width=".7">{"".join(rays)}</g></g>'
-                f'<circle r="27" fill="url(#brass)" stroke="{ink}" stroke-width="1"/>'
-                f'<circle r="20" fill="none" stroke="{ink}" stroke-width=".5"/><circle r="3" fill="{ink}"/></g>')
+        shade = "".join(f'<path d="M{27 * math.sin(a) * f:.1f},{-27 * math.cos(a):.1f}A{27 * f:.1f},27 0 0 1 '
+                        f'{27 * math.sin(a) * f:.1f},{27 * math.cos(a):.1f}" stroke-width="{.3 + .1 * k:.1f}"/>'
+                        for k, (f, a) in enumerate(((.7, .95), (.78, .8), (.86, .65), (.94, .5))))
+        face = ('<path d="M-13,-7.5C-10,-10.5 -6,-10.5 -3.6,-7.6M3.6,-7.6C6,-10.5 10,-10.5 13,-7.5" stroke-width="1.1"/>'
+                '<path d="M-11.5,-3.4C-9,-6 -6,-6 -4,-3.2C-6.5,-1.8 -9,-1.8 -11.5,-3.4ZM4,-3.2C6,-6 9,-6 11.5,-3.4'
+                'C9,-1.8 6.5,-1.8 4,-3.2Z" fill="#fbf3dc" stroke-width=".8"/>'
+                f'<g fill="{ink}" stroke="none"><circle cx="-7.6" cy="-3.7" r="1.5"/>'
+                '<circle cx="7.8" cy="-3.7" r="1.5"/></g>'
+                '<path d="M-2.4,-6C-1.8,-1 -3.4,3 -3.2,4.8C-2,6.6 2,6.6 3.2,4.8" stroke-width=".8"/>'
+                '<path d="M-7.5,10.6C-4,13.6 4,13.6 7.5,10.6M-5.6,11.2C-3,9.6 -1.4,9.8 0,10.6C1.4,9.8 3,9.6 5.6,11.2'
+                'M-3,15.6C-1,16.6 1,16.6 3,15.6" stroke-width=".8"/>'
+                '<path d="M-17,3.4C-15,6 -12,6.6 -10,5.6M17,3.4C15,6 12,6.6 10,5.6M-3,-17h6M-6,-14.6h12" '
+                'stroke-width=".45" opacity=".8"/>')
+        return (f'<g transform="translate({CX},{CY})" fill="none" stroke="{ink}" stroke-linejoin="round" '
+                f'stroke-linecap="round"><g class="o" {clock(160, 0)}><g fill="url(#brass)" stroke-width=".7">'
+                f'{"".join(rays)}</g></g><circle r="27" fill="url(#brass)" stroke-width="1.1"/>'
+                f'<circle r="24.6" stroke-width=".4"/>{shade}{face}</g>')
     size = SUN_R * 10
     return (
         f'<defs><image id="corona" x="{-size / 2}" y="{-size / 2}" width="{size}" height="{size}" '
@@ -673,10 +768,11 @@ def sun(th):
         f'<g class="pulse"><circle r="260" fill="url(#bloom)"/></g>'
         f'<g class="o" {clock(240, 0)}><use href="#corona"/></g>'
         f'<g class="c" {clock(330, 0)} opacity=".55"><use href="#corona" transform="scale(.82) rotate(40)"/></g>'
+        f'<ellipse class="pulse" rx="250" ry="1.8" fill="url(#flare)" opacity=".7"/>'
         f'<circle r="{SUN_R * 1.9}" fill="url(#sunglow)"/>'
         f'<g transform="scale({SUN_R})"><g clip-path="url(#unit)"><g class="roll" style="animation-duration:90s">'
         f'<use href="#suntex" x="-1" y="-1"/><use href="#suntex" x="3" y="-1"/></g></g>'
-        f'<circle r="1" fill="url(#sunlimb)"/></g></g>'
+        f'<circle r="1" fill="url(#sunlimb)"/><circle r="1.16" fill="url(#sunedge)"/></g></g>'
     )
 
 
@@ -689,7 +785,7 @@ def render(m, th):
     parts.append(sky(th, rnd))
     parts.append(f'<g transform="{system}">{belt(m, th, rnd)}</g>')
     ba = math.radians(58)
-    bx, by = BELT[1] * math.cos(ba), BELT[1] * TILT * math.sin(ba) + 22
+    bx, by = BELT[1] * math.cos(ba), BELT[1] * TILT * math.sin(ba) + (22 if th["dark"] else 36)
     bx, by = (CX + bx * math.cos(math.radians(phi)) - by * math.sin(math.radians(phi)),
               CY + bx * math.sin(math.radians(phi)) + by * math.cos(math.radians(phi)))
     parts.append(f'<text x="{bx:.0f}" y="{by:.0f}" class="lb sm st">the belt · {len(m["belt"])} more repos</text>')
@@ -708,8 +804,7 @@ def render(m, th):
                 + "</g>")
 
     parts.append(orbit_layer("b", .7))
-    if th["dark"]:
-        parts.append(f'<g transform="{system} scale(1,{TILT})">{"".join(trail(p, th) for p in m["planets"])}</g>')
+    parts.append(f'<g transform="{system} scale(1,{TILT})">{"".join(trail(p, th) for p in m["planets"])}</g>')
 
     bodies = []
     for i, p in enumerate(m["planets"]):
@@ -729,7 +824,7 @@ def render(m, th):
                        for side, svg in copies.items()})
 
     back = "".join(b("b") for b in reversed(bodies)) + "".join(c["b"] for c in comets)
-    parts.append(f'<g transform="{system}" opacity=".85">{back}</g>')
+    parts.append(f'<g transform="{system}">{back}</g>')
     parts.append(sun(th))
     # only the disc links, the glow and corona would swallow clicks meant for planets behind them
     parts.append(link("https://shwetank.is-a.dev", "the sun is me: shwetank.is-a.dev",
@@ -758,11 +853,13 @@ def render(m, th):
         "@keyframes roll{to{transform:translateX(-4px)}}"
         ".tw{animation:tw ease-in-out infinite alternate}@keyframes tw{from{opacity:.1}}"
         ".pulse{animation:pulse 6s ease-in-out infinite alternate}@keyframes pulse{to{transform:scale(1.07)}}"
+        ".gr{animation:gr linear infinite}"
+        "@keyframes gr{from{stroke-dashoffset:var(--from)}to{stroke-dashoffset:var(--to)}}"
         ".blink{animation:blink 1.6s steps(1) infinite}@keyframes blink{50%{opacity:.15}}"
         f".lb{{font:{'14px' if th['dark'] else 'italic 15px'} {th['font']};fill:{th['label']};text-anchor:middle;"
         f"paint-order:stroke;stroke:{th['halo']};stroke-width:3.5px;stroke-linejoin:round}}"
         f".sm{{font-size:{'11px' if th['dark'] else '12px'};opacity:.8}}"
-        ".sub{font-size:14px}.st{text-anchor:start}.en{text-anchor:end}"
+        ".b .lb{opacity:.72}.sub{font-size:14px}.st{text-anchor:start}.en{text-anchor:end}"
         f".title{{font:600 17px {th['font']};letter-spacing:.32em;fill:{th['label']}}}"
         f"svg{{pointer-events:none;background:{'#0d1117' if th['dark'] else '#e4d4b2'}}}"
         f"a{{pointer-events:auto;cursor:pointer}}a:hover .lb{{fill:{'#79c0ff' if th['dark'] else '#a8834a'}}}"

@@ -6,7 +6,6 @@ planet's parallels and swell where it is dark, sampled from that same texture, s
 import base64
 import math
 import random
-import struct
 import zlib
 from bisect import bisect
 from datetime import datetime, timezone
@@ -71,20 +70,6 @@ def surface(p):
     return at
 
 
-def tinted(w, h, tone, stops):
-    """a PNG of tone(column, row), each 0 to 1 along the colours in stops. One byte a pixel where solar.png needs
-    three, which is what pays for twice the resolution"""
-    raw = bytearray()
-    for y in range(h):
-        row = [int(solar.clamp(tone(x, y)) * 63) for x in range(w)]
-        raw += bytes([1, row[0]]) + bytes((b - a) & 255 for a, b in zip(row, row[1:]))
-    chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-    colours = bytes(int(v) for k in range(64) for v in solar.ramp_at(stops, k / 63))
-    return "data:image/png;base64," + base64.b64encode(
-        b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 3, 0, 0, 0)) + chunk(b"PLTE", colours)
-        + chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b"")).decode()
-
-
 def texture(p):
     """solar.planet_texture with finer ground on the rocky planets, whose soft clouds look out of focus this big.
     The gas giants have fine streaks already"""
@@ -93,7 +78,7 @@ def texture(p):
     at, grain = surface(p), solar.Noise(p["name"] + "grain", 32)
     ground = lambda x, y: at((.5 - (y + .5) / 128) * math.pi, ((x + .5) / 256 - .25) * math.tau)
     rough = lambda x, y: .7 * (solar.fbm(grain, x / 8, y / 8, 3) - .5)
-    return tinted(256, 128, lambda x, y: ground(x, y) + rough(x, y), ramp_rgb(p["lang"]))
+    return solar.tinted(256, 128, lambda x, y: ground(x, y) + rough(x, y), ramp_rgb(p["lang"]))
 
 
 def engrave(p, r, gap=2.5, on_card=lambda x, y: True):
@@ -147,7 +132,7 @@ def flyby(p, r, w, h, step=1.6):
         air = (1 - z) ** 3 * solar.clamp((sun + .3) / .8)
         return .02 + day * (.04 + .95 * at(lat, lon) + .55 * fine * math.cos(lat)) + .3 * air
     return (f'<image x="{-r}" y="{-r}" width="{w}" height="{h}" preserveAspectRatio="none" '
-            f'href="{tinted(round(w / step), round(h / step), tone, stops)}"/>')
+            f'href="{solar.tinted(round(w / step), round(h / step), tone, stops)}"/>')
 
 
 def rails(r, th, seed, inside):
